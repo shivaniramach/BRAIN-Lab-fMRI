@@ -4,6 +4,9 @@ import re
 import shutil
 from pathlib import Path
 
+print("nii_to_bids loaded from", __file__)
+print("Working directory:", Path.cwd())
+print("Output directory:", Path("fake_bids").exists())
 
 # Matching keywords in the converted file name to BIDS structure
 SERIES_MAP = [
@@ -12,8 +15,8 @@ SERIES_MAP = [
     ("math_judged", "func", "bold", {"task": "math_judged"}),
     ("rest", "func", "bold", {"task": "rest"}),
     ("speech_prep", "func", "bold", {"task": "speech_prep"}),
-
-]
+    ("t1", "anat", "T1w", {}),
+    ("dwi", "dwi", "dwi", {})]
 
 EXTENSIONS = (".nii.gz", ".nii", ".json", ".bval", ".bvec", ".tsv")
 
@@ -30,9 +33,10 @@ def split_ext(path):
 
 # Return the first SERIES_MAP entry whose keyword appears in the stem
 def match_series(stem):
-    lowered = stem.lower()
+    # Normalize both sides identically: strip non-alphanumerics, lowercase
+    normalized_stem = clean(stem).lower()
     for keyword, datatype, suffix, entities in SERIES_MAP:
-        if keyword == lowered:
+        if clean(keyword).lower() in normalized_stem:
             return datatype, suffix, entities
     return None
 
@@ -94,32 +98,30 @@ def nii_to_bids(nii_folder, bids_folder, subject, session=None):
         parts = [sub]
         if ses:
             parts.append(ses)
+        # Only functional scans have a task entity
+        if "task" in entities:
+            parts.append(f"task-{clean(entities['task'])}")
 
-        # Making task labels alphanumeric for sorting
-        parts.append(f"task-{clean(entities['task'])}")
-
-        # If the original name has a run number, zero padding to two digits if needed. No entity with no run number.
-        run = find_run(stem)
-        if run is None:
-            parts.append(f"run-{run:02d}")
+       # finding the run number, standardizes the name
+        m = re.search(r"run[-]?(\d+)", stem, re.IGNORECASE)
+        if m:
+           parts.append(f"run-{int(m.group(1)):02d}")
 
         parts.append(suffix)
-
-        # join the parts with underscores
         out_name = "_".join(parts) + ext
 
-        # Make the datatype folder if needed
         out_dir = base_dir / datatype
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / out_name
 
-        # edit JSON sidecars, add a "TaskName" for functional BOLD data and keeps original naming with underscores
         if ext == ".json":
             sidecar = json.loads(path.read_text())
-            sidecar.setdefault("TaskName", entities["task"])
+            if "task" in entities:
+                sidecar.setdefault("TaskName", entities["task"])
             out_path.write_text(json.dumps(sidecar, indent=2))
-        else: # all the other file types are copied as normal. copy2 preserves timestamps, and the originals are left untouched
-            shutil.copy2(path, out_dir)
+
+        else:
+            shutil.copy2(path, out_path)
 
     # After the loop, print out remaining files that were skipped
     if unmatched:
